@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Suspicious Activity Detection</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+    <div class="container">
+        <h1>Suspicious Activity Detection</h1>
+        <div class="video-wrapper">
+            <img src="{{ url_for('video_feed') }}" alt="Live Video Feed" />
+        </div>
+        <div class="status-card">
+            <p><strong>Detected Activity:</strong> <span id="label">Waiting...</span></p>
+            <p><strong>Confidence:</strong> <span id="confidence">0.00%</span></p>
+        </div>
+    </div>
+
+    <script>
+        const activityHistory = [];
+        const HISTORY_LIMIT = 8;
+        const MIN_VOTES_TO_SWITCH = 5;
+        let currentStableLabel = "Waiting...";
+        let smoothedConfidence = 0;
+
+        function cleanLabel(rawLabel) {
+            if (!rawLabel) return "Waiting...";
+            let label = String(rawLabel).replace(/[\r\n]+/g, " ").trim();
+
+            // Remove percent confidence in common formats:
+            // "Shooting (92.31%)", "Shooting 92.31%", "Shooting: 92%"
+            label = label.replace(/\([^)]*?\d+(\.\d+)?\s*%[^)]*?\)/g, " ");
+            label = label.replace(/[:\-]?\s*\d+(\.\d+)?\s*%/g, " ");
+
+            // Remove leftover confidence words if sent with label text.
+            label = label.replace(/\bconfidence\b\s*[:\-]?\s*/gi, " ");
+            label = label.replace(/\s{2,}/g, " ").trim();
+
+            return label || "Waiting...";
+        }
+
+        function normalizeLabel(rawLabel) {
+            const cleaned = cleanLabel(rawLabel).toLowerCase();
+
+            if (cleaned.includes("shoot")) return "Shooting";
+            if (cleaned.includes("fight")) return "Fighting";
+            if (cleaned.includes("theft") || cleaned.includes("steal") || cleaned.includes("rob")) return "Theft";
+            if (cleaned.includes("normal")) return "Normal";
+
+            return "Waiting...";
+        }
+
+        function getMostFrequentLabel(labels) {
+            const counts = new Map();
+            for (const label of labels) {
+                counts.set(label, (counts.get(label) || 0) + 1);
+            }
+
+            let winner = currentStableLabel;
+            let maxCount = 0;
+            for (const [label, count] of counts.entries()) {
+                if (count > maxCount) {
+                    maxCount = count;
+                    winner = label;
+                }
+            }
+            return { winner, maxCount };
+        }
+
+        async function updateActivity() {
+            try {
+                const response = await fetch("/activity");
+                const data = await response.json();
+                const cleanedLabel = normalizeLabel(data.label);
+                const confidenceValue = Number(data.confidence) || 0;
+
+                activityHistory.push(cleanedLabel);
+                if (activityHistory.length > HISTORY_LIMIT) {
+                    activityHistory.shift();
+                }
+
+                const { winner, maxCount } = getMostFrequentLabel(activityHistory);
+                if (
+                    currentStableLabel === "Waiting..." ||
+                    winner === currentStableLabel ||
+                    maxCount >= MIN_VOTES_TO_SWITCH
+                ) {
+                    currentStableLabel = winner;
+                }
+
+                // EMA smoothing for less jumpy confidence display.
+                smoothedConfidence = (0.75 * smoothedConfidence) + (0.25 * confidenceValue);
+
+                document.getElementById("label").textContent = normalizeLabel(currentStableLabel);
+                document.getElementById("confidence").textContent = smoothedConfidence.toFixed(2) + "%";
+            } catch (error) {
+                console.error("Unable to fetch activity:", error);
+            }
+        }
+
+        setInterval(updateActivity, 500);
+        updateActivity();
+    </script>
+</body>
+</html>
